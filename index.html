@@ -1,0 +1,948 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Connect Four AI Dashboard</title>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/prop-types@15/prop-types.min.js"></script>
+<script src="https://unpkg.com/recharts@2.12.7/umd/Recharts.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>html,body,#root{margin:0;padding:0;background:#030712;min-height:100vh}</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef, useCallback } = React;
+const { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, AreaChart, Area, RadialBarChart, RadialBar } = Recharts;
+
+// ==========================================
+// Constants
+// ==========================================
+const ROW_COUNT = 6;
+const COLUMN_COUNT = 7;
+const EMPTY = 0;
+const PLAYER_PIECE = 1;
+const AI_PIECE = 2;
+const DEPTH = 5;
+
+// ==========================================
+// Game Logic (JS port of Python code)
+// ==========================================
+function createBoard() {
+  return Array(ROW_COUNT).fill(null).map(() => Array(COLUMN_COUNT).fill(EMPTY));
+}
+
+function isValidLocation(board, col) {
+  return board[ROW_COUNT - 1][col] === EMPTY;
+}
+
+function getNextOpenRow(board, col) {
+  for (let r = 0; r < ROW_COUNT; r++) {
+    if (board[r][col] === EMPTY) return r;
+  }
+  return -1;
+}
+
+function getValidLocations(board) {
+  return Array.from({ length: COLUMN_COUNT }, (_, c) => c).filter(col => isValidLocation(board, col));
+}
+
+function dropPiece(board, row, col, piece) {
+  const newBoard = board.map(r => [...r]);
+  newBoard[row][col] = piece;
+  return newBoard;
+}
+
+function winningMove(board, piece) {
+  for (let r = 0; r < ROW_COUNT; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      if ([0,1,2,3].every(i => board[r][c+i] === piece)) return true;
+  for (let c = 0; c < COLUMN_COUNT; c++)
+    for (let r = 0; r < ROW_COUNT - 3; r++)
+      if ([0,1,2,3].every(i => board[r+i][c] === piece)) return true;
+  for (let r = 0; r < ROW_COUNT - 3; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      if ([0,1,2,3].every(i => board[r+i][c+i] === piece)) return true;
+  for (let r = 3; r < ROW_COUNT; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      if ([0,1,2,3].every(i => board[r-i][c+i] === piece)) return true;
+  return false;
+}
+
+function evaluateWindow(window, piece) {
+  const opp = piece === AI_PIECE ? PLAYER_PIECE : AI_PIECE;
+  const cnt = window.filter(v => v === piece).length;
+  const oppCnt = window.filter(v => v === opp).length;
+  const empty = window.filter(v => v === EMPTY).length;
+  let score = 0;
+  if (cnt === 4) score += 100;
+  else if (cnt === 3 && empty === 1) score += 5;
+  else if (cnt === 2 && empty === 2) score += 2;
+  if (oppCnt === 3 && empty === 1) score -= 4;
+  return score;
+}
+
+function scorePosition(board, piece) {
+  let score = 0;
+  const centerCol = board.map(r => r[Math.floor(COLUMN_COUNT / 2)]);
+  score += centerCol.filter(v => v === piece).length * 3;
+  for (let r = 0; r < ROW_COUNT; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      score += evaluateWindow([board[r][c], board[r][c+1], board[r][c+2], board[r][c+3]], piece);
+  for (let c = 0; c < COLUMN_COUNT; c++)
+    for (let r = 0; r < ROW_COUNT - 3; r++)
+      score += evaluateWindow([board[r][c], board[r+1][c], board[r+2][c], board[r+3][c]], piece);
+  for (let r = 0; r < ROW_COUNT - 3; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      score += evaluateWindow([board[r][c], board[r+1][c+1], board[r+2][c+2], board[r+3][c+3]], piece);
+  for (let r = 3; r < ROW_COUNT; r++)
+    for (let c = 0; c < COLUMN_COUNT - 3; c++)
+      score += evaluateWindow([board[r][c], board[r-1][c+1], board[r-2][c+2], board[r-3][c+3]], piece);
+  return score;
+}
+
+function isTerminalNode(board) {
+  return winningMove(board, PLAYER_PIECE) || winningMove(board, AI_PIECE) || getValidLocations(board).length === 0;
+}
+
+let nodeCount = 0;
+let nodesWithPruning = 0;
+let nodesWithoutPruning = 0;
+
+function minimax(board, depth, alpha, beta, maximizingPlayer, countRef) {
+  countRef.count++;
+  const validLocations = getValidLocations(board);
+  const isTerminal = isTerminalNode(board);
+  if (depth === 0 || isTerminal) {
+    if (isTerminal) {
+      if (winningMove(board, AI_PIECE)) return [null, 1000000];
+      if (winningMove(board, PLAYER_PIECE)) return [null, -1000000];
+      return [null, 0];
+    }
+    return [null, scorePosition(board, AI_PIECE)];
+  }
+  if (maximizingPlayer) {
+    let value = -Infinity;
+    let column = validLocations[Math.floor(Math.random() * validLocations.length)];
+    for (const col of validLocations) {
+      const row = getNextOpenRow(board, col);
+      const bCopy = dropPiece(board, row, col, AI_PIECE);
+      const newScore = minimax(bCopy, depth - 1, alpha, beta, false, countRef)[1];
+      if (newScore > value) { value = newScore; column = col; }
+      alpha = Math.max(alpha, value);
+      if (alpha >= beta) break;
+    }
+    return [column, value];
+  } else {
+    let value = Infinity;
+    let column = validLocations[Math.floor(Math.random() * validLocations.length)];
+    for (const col of validLocations) {
+      const row = getNextOpenRow(board, col);
+      const bCopy = dropPiece(board, row, col, PLAYER_PIECE);
+      const newScore = minimax(bCopy, depth - 1, alpha, beta, true, countRef)[1];
+      if (newScore < value) { value = newScore; column = col; }
+      beta = Math.min(beta, value);
+      if (alpha >= beta) break;
+    }
+    return [column, value];
+  }
+}
+
+function minimaxNoPruning(board, depth, maximizingPlayer, countRef) {
+  countRef.count++;
+  const validLocations = getValidLocations(board);
+  const isTerminal = isTerminalNode(board);
+  if (depth === 0 || isTerminal) {
+    if (isTerminal) {
+      if (winningMove(board, AI_PIECE)) return [null, 1000000];
+      if (winningMove(board, PLAYER_PIECE)) return [null, -1000000];
+      return [null, 0];
+    }
+    return [null, scorePosition(board, AI_PIECE)];
+  }
+  if (maximizingPlayer) {
+    let value = -Infinity;
+    let column = validLocations[0];
+    for (const col of validLocations) {
+      const row = getNextOpenRow(board, col);
+      const bCopy = dropPiece(board, row, col, AI_PIECE);
+      const newScore = minimaxNoPruning(bCopy, depth - 1, false, countRef)[1];
+      if (newScore > value) { value = newScore; column = col; }
+    }
+    return [column, value];
+  } else {
+    let value = Infinity;
+    let column = validLocations[0];
+    for (const col of validLocations) {
+      const row = getNextOpenRow(board, col);
+      const bCopy = dropPiece(board, row, col, PLAYER_PIECE);
+      const newScore = minimaxNoPruning(bCopy, depth - 1, true, countRef)[1];
+      if (newScore < value) { value = newScore; column = col; }
+    }
+    return [column, value];
+  }
+}
+
+// ==========================================
+// Sub Components
+// ==========================================
+
+function GlowOrb({ color, size = 300, opacity = 0.15, style = {} }) {
+  return (
+    <div
+      style={{
+        position: "absolute",
+        width: size,
+        height: size,
+        borderRadius: "50%",
+        background: color,
+        filter: `blur(${size * 0.35}px)`,
+        opacity,
+        pointerEvents: "none",
+        ...style,
+      }}
+    />
+  );
+}
+
+function StatCard({ icon, label, value, sub, accent = "#38bdf8", pulse = false }) {
+  return (
+    <div
+      style={{
+        background: "rgba(15,23,42,0.7)",
+        border: `1px solid ${accent}33`,
+        borderRadius: 16,
+        padding: "18px 20px",
+        backdropFilter: "blur(16px)",
+        position: "relative",
+        overflow: "hidden",
+        transition: "box-shadow 0.3s, border-color 0.3s",
+        boxShadow: `0 0 24px ${accent}18`,
+      }}
+      onMouseEnter={e => {
+        e.currentTarget.style.borderColor = `${accent}88`;
+        e.currentTarget.style.boxShadow = `0 0 32px ${accent}44`;
+      }}
+      onMouseLeave={e => {
+        e.currentTarget.style.borderColor = `${accent}33`;
+        e.currentTarget.style.boxShadow = `0 0 24px ${accent}18`;
+      }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+        <span style={{ fontSize: 22 }}>{icon}</span>
+        <span style={{ color: "#94a3b8", fontSize: 12, fontFamily: "'Space Mono', monospace", letterSpacing: 1, textTransform: "uppercase" }}>{label}</span>
+        {pulse && <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#22d3ee", boxShadow: "0 0 8px #22d3ee", animation: "blink 1s infinite", marginLeft: "auto" }} />}
+      </div>
+      <div style={{ fontSize: 28, fontWeight: 800, color: "#f1f5f9", fontFamily: "'Space Mono', monospace", letterSpacing: -1 }}>{value}</div>
+      {sub && <div style={{ fontSize: 11, color: accent, marginTop: 4, fontFamily: "'Space Mono', monospace" }}>{sub}</div>}
+    </div>
+  );
+}
+
+const PRUNING_DATA_TEMPLATE = [
+  { depth: 1, withPruning: 7, withoutPruning: 7 },
+  { depth: 2, withPruning: 28, withoutPruning: 49 },
+  { depth: 3, withPruning: 120, withoutPruning: 343 },
+  { depth: 4, withPruning: 480, withoutPruning: 2401 },
+  { depth: 5, withPruning: 1800, withoutPruning: 16807 },
+];
+
+// ==========================================
+// Main Dashboard
+// ==========================================
+function ConnectFourDashboard() {
+  const [board, setBoard] = useState(createBoard());
+  const [turn, setTurn] = useState(0); // 0 = player, 1 = AI
+  const [gameOver, setGameOver] = useState(false);
+  const [winner, setWinner] = useState(null);
+  const [isThinking, setIsThinking] = useState(false);
+  const [hoverCol, setHoverCol] = useState(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [started, setStarted] = useState(false);
+
+  // Stats
+  const [nodesCurrent, setNodesCurrent] = useState(0);
+  const [heuristicScore, setHeuristicScore] = useState(0);
+  const [aiTime, setAiTime] = useState(0);
+  const [aiMoveCount, setAiMoveCount] = useState(0);
+  const [totalNodes, setTotalNodes] = useState(0);
+  const [winRecord, setWinRecord] = useState({ ai: 0, player: 0, draw: 0 });
+  const [moveHistory, setMoveHistory] = useState([]);
+  const [winningCells, setWinningCells] = useState([]);
+  const [dropAnim, setDropAnim] = useState(null); // {col, row}
+  const [pruningData, setPruningData] = useState(PRUNING_DATA_TEMPLATE);
+
+  const aiTimerRef = useRef(null);
+
+  const findWinningCells = useCallback((b, piece) => {
+    const cells = [];
+    for (let r = 0; r < ROW_COUNT; r++)
+      for (let c = 0; c < COLUMN_COUNT - 3; c++)
+        if ([0,1,2,3].every(i => b[r][c+i] === piece)) { [0,1,2,3].forEach(i => cells.push(`${r}-${c+i}`)); }
+    for (let c = 0; c < COLUMN_COUNT; c++)
+      for (let r = 0; r < ROW_COUNT - 3; r++)
+        if ([0,1,2,3].every(i => b[r+i][c] === piece)) { [0,1,2,3].forEach(i => cells.push(`${r+i}-${c}`)); }
+    for (let r = 0; r < ROW_COUNT - 3; r++)
+      for (let c = 0; c < COLUMN_COUNT - 3; c++)
+        if ([0,1,2,3].every(i => b[r+i][c+i] === piece)) { [0,1,2,3].forEach(i => cells.push(`${r+i}-${c+i}`)); }
+    for (let r = 3; r < ROW_COUNT; r++)
+      for (let c = 0; c < COLUMN_COUNT - 3; c++)
+        if ([0,1,2,3].every(i => b[r-i][c+i] === piece)) { [0,1,2,3].forEach(i => cells.push(`${r-i}-${c+i}`)); }
+    return [...new Set(cells)];
+  }, []);
+
+  // AI move effect
+  useEffect(() => {
+    if (!started || turn !== 1 || gameOver || isThinking) return;
+    setIsThinking(true);
+    const t0 = performance.now();
+    setTimeout(() => {
+      const countRef = { count: 0 };
+      const [col, score] = minimax(board, DEPTH, -Infinity, Infinity, true, countRef);
+      const elapsed = performance.now() - t0;
+      const row = getNextOpenRow(board, col);
+      const newBoard = dropPiece(board, row, col, AI_PIECE);
+
+      setDropAnim({ col, row });
+      setTimeout(() => setDropAnim(null), 500);
+
+      setBoard(newBoard);
+      setNodesCurrent(countRef.count);
+      setHeuristicScore(score);
+      setAiTime(elapsed.toFixed(0));
+      setAiMoveCount(p => p + 1);
+      setTotalNodes(p => p + countRef.count);
+      setMoveHistory(p => [...p, { move: p.length + 1, nodes: countRef.count, score, time: elapsed.toFixed(0), by: "AI" }]);
+
+      // Update pruning comparison with live data from this move
+      const noPruneRef = { count: 0 };
+      minimaxNoPruning(board, Math.min(DEPTH, 3), true, noPruneRef);
+      const pruneRef2 = { count: 0 };
+      minimax(board, Math.min(DEPTH, 3), -Infinity, Infinity, true, pruneRef2);
+      setPruningData(prev => prev.map(d => d.depth === Math.min(DEPTH, 3) ? { ...d, withPruning: pruneRef2.count, withoutPruning: noPruneRef.count } : d));
+
+      if (winningMove(newBoard, AI_PIECE)) {
+        setWinner("AI");
+        setWinningCells(findWinningCells(newBoard, AI_PIECE));
+        setWinRecord(p => ({ ...p, ai: p.ai + 1 }));
+        setGameOver(true);
+      } else if (getValidLocations(newBoard).length === 0) {
+        setWinner("draw");
+        setWinRecord(p => ({ ...p, draw: p.draw + 1 }));
+        setGameOver(true);
+      } else {
+        setTurn(0);
+      }
+      setIsThinking(false);
+    }, 400);
+  }, [turn, board, gameOver, started, isThinking, findWinningCells]);
+
+  const handleColClick = (col) => {
+    if (!started || turn !== 0 || gameOver || isThinking || !isValidLocation(board, col)) return;
+    const row = getNextOpenRow(board, col);
+    const newBoard = dropPiece(board, row, col, PLAYER_PIECE);
+    setDropAnim({ col, row });
+    setTimeout(() => setDropAnim(null), 500);
+    setBoard(newBoard);
+    setMoveHistory(p => [...p, { move: p.length + 1, nodes: "-", score: scorePosition(newBoard, AI_PIECE), time: "-", by: "Player" }]);
+    if (winningMove(newBoard, PLAYER_PIECE)) {
+      setWinner("Player");
+      setWinningCells(findWinningCells(newBoard, PLAYER_PIECE));
+      setWinRecord(p => ({ ...p, player: p.player + 1 }));
+      setGameOver(true);
+    } else if (getValidLocations(newBoard).length === 0) {
+      setWinner("draw");
+      setWinRecord(p => ({ ...p, draw: p.draw + 1 }));
+      setGameOver(true);
+    } else {
+      setTurn(1);
+    }
+  };
+
+  const handleStart = () => {
+    setBoard(createBoard());
+    setTurn(0);
+    setGameOver(false);
+    setWinner(null);
+    setIsThinking(false);
+    setNodesCurrent(0);
+    setHeuristicScore(0);
+    setAiTime(0);
+    setAiMoveCount(0);
+    setTotalNodes(0);
+    setMoveHistory([]);
+    setWinningCells([]);
+    setDropAnim(null);
+    setStarted(true);
+  };
+
+  const totalGames = winRecord.ai + winRecord.player + winRecord.draw;
+  const aiWinRate = totalGames > 0 ? ((winRecord.ai / totalGames) * 100).toFixed(0) : 0;
+
+  // Win rate radial data
+  const radialData = [
+    { name: "AI Win", value: winRecord.ai, fill: "#22d3ee" },
+    { name: "Player Win", value: winRecord.player, fill: "#a855f7" },
+    { name: "Draw", value: winRecord.draw, fill: "#64748b" },
+  ];
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "#030712",
+      color: "#f1f5f9",
+      fontFamily: "'Inter', sans-serif",
+      display: "flex",
+      flexDirection: "column",
+      position: "relative",
+      overflow: "hidden",
+    }}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Orbitron:wght@700;900&family=Inter:wght@300;400;500;600;700&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        ::-webkit-scrollbar { width: 6px; background: #0f172a; }
+        ::-webkit-scrollbar-thumb { background: #1e3a5f; border-radius: 3px; }
+        @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.3} }
+        @keyframes fadeIn { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
+        @keyframes spin { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
+        @keyframes glow { 0%,100%{box-shadow:0 0 16px #22d3ee55} 50%{box-shadow:0 0 32px #22d3ee,0 0 64px #22d3ee44} }
+        @keyframes dropIn { 0%{transform:translateY(-200%);opacity:0} 80%{transform:translateY(8%);opacity:1} 100%{transform:translateY(0)} }
+        @keyframes pulse-ring { 0%{transform:scale(0.8);opacity:1} 100%{transform:scale(1.6);opacity:0} }
+        @keyframes shimmer { 0%{background-position:-200% 0} 100%{background-position:200% 0} }
+        .cell-hover:hover { transform: scale(1.05); cursor: pointer; }
+        .btn-glow:hover { box-shadow: 0 0 32px #22d3ee88 !important; transform: translateY(-2px); }
+        .nav-link:hover { color: #22d3ee !important; }
+        .sidebar-item:hover { background: rgba(34,211,238,0.08) !important; color: #22d3ee !important; }
+      `}</style>
+
+      {/* Background orbs */}
+      <GlowOrb color="radial-gradient(circle, #0ea5e9, transparent)" size={500} opacity={0.12} style={{ top: -100, left: -100 }} />
+      <GlowOrb color="radial-gradient(circle, #7c3aed, transparent)" size={400} opacity={0.10} style={{ bottom: 0, right: -100 }} />
+      <GlowOrb color="radial-gradient(circle, #06b6d4, transparent)" size={300} opacity={0.08} style={{ top: "40%", left: "40%" }} />
+
+      {/* Grid background */}
+      <div style={{
+        position: "fixed", inset: 0, pointerEvents: "none", zIndex: 0,
+        backgroundImage: "linear-gradient(rgba(14,165,233,0.04) 1px, transparent 1px), linear-gradient(90deg, rgba(14,165,233,0.04) 1px, transparent 1px)",
+        backgroundSize: "48px 48px",
+      }} />
+
+      {/* NAVBAR */}
+      <nav style={{
+        position: "sticky", top: 0, zIndex: 50,
+        background: "rgba(3,7,18,0.85)", backdropFilter: "blur(20px)",
+        borderBottom: "1px solid rgba(14,165,233,0.15)",
+        display: "flex", alignItems: "center", justifyContent: "space-between",
+        padding: "0 28px", height: 60,
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <button onClick={() => setSidebarOpen(p => !p)} style={{
+            background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 20, padding: 6,
+            transition: "color 0.2s",
+          }} onMouseEnter={e => e.currentTarget.style.color="#22d3ee"} onMouseLeave={e => e.currentTarget.style.color="#94a3b8"}>☰</button>
+          <div style={{ width: 1, height: 28, background: "rgba(148,163,184,0.2)" }} />
+          <span style={{ fontFamily: "'Orbitron', sans-serif", fontWeight: 900, fontSize: 17, letterSpacing: 2, background: "linear-gradient(135deg, #22d3ee, #818cf8, #a855f7)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+            CONNECT FOUR
+          </span>
+          <span style={{ background: "rgba(34,211,238,0.15)", border: "1px solid rgba(34,211,238,0.3)", color: "#22d3ee", fontSize: 10, padding: "2px 8px", borderRadius: 20, fontFamily: "'Space Mono',monospace", letterSpacing: 1 }}>by: Massana Wongmusa</span>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 24 }}>
+          {["BOARD", "STATS", "ANALYSIS"].map(item => (
+            <span key={item} className="nav-link" style={{ fontSize: 11, fontFamily: "'Space Mono',monospace", color: "#64748b", cursor: "pointer", letterSpacing: 2, transition: "color 0.2s" }}>{item}</span>
+          ))}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 14px", background: "rgba(34,211,238,0.08)", border: "1px solid rgba(34,211,238,0.2)", borderRadius: 20 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: "#22d3ee", boxShadow: "0 0 8px #22d3ee", animation: "blink 1.5s infinite" }} />
+            <span style={{ fontSize: 11, fontFamily: "'Space Mono',monospace", color: "#22d3ee" }}>DEPTH: {DEPTH}</span>
+          </div>
+        </div>
+      </nav>
+
+      <div style={{ display: "flex", flex: 1, position: "relative", zIndex: 1 }}>
+        {/* SIDEBAR */}
+        <aside style={{
+          width: sidebarOpen ? 220 : 0,
+          minWidth: sidebarOpen ? 220 : 0,
+          overflow: "hidden",
+          transition: "all 0.35s cubic-bezier(.4,0,.2,1)",
+          background: "rgba(3,7,18,0.9)",
+          borderRight: "1px solid rgba(14,165,233,0.12)",
+          backdropFilter: "blur(20px)",
+          display: "flex", flexDirection: "column", padding: sidebarOpen ? "24px 0" : 0,
+        }}>
+          <div style={{ padding: "0 16px 20px", borderBottom: "1px solid rgba(14,165,233,0.1)" }}>
+            <div style={{ fontSize: 10, color: "#475569", fontFamily: "'Space Mono',monospace", letterSpacing: 2, marginBottom: 12 }}>NAVIGATION</div>
+            {[
+              { icon: "🎮", label: "Game Board" },
+              { icon: "🤖", label: "AI Engine" },
+              { icon: "📊", label: "Statistics" },
+              { icon: "🔬", label: "Analysis" },
+              { icon: "⚙️", label: "Settings" },
+            ].map(item => (
+              <div key={item.label} className="sidebar-item" style={{
+                display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, cursor: "pointer", color: "#94a3b8", fontSize: 13, transition: "all 0.2s", marginBottom: 2,
+              }}>
+                <span>{item.icon}</span> <span style={{ fontWeight: 500 }}>{item.label}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ padding: "20px 16px" }}>
+            <div style={{ fontSize: 10, color: "#475569", fontFamily: "'Space Mono',monospace", letterSpacing: 2, marginBottom: 12 }}>ALGORITHM</div>
+            {[
+              { label: "Minimax", active: true },
+              { label: "Alpha-Beta", active: true },
+              { label: "Heuristic", active: true },
+            ].map(item => (
+              <div key={item.label} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", marginBottom: 4, borderRadius: 8, background: item.active ? "rgba(34,211,238,0.06)" : "transparent" }}>
+                <span style={{ fontSize: 12, color: item.active ? "#e2e8f0" : "#64748b" }}>{item.label}</span>
+                {item.active && <div style={{ width: 6, height: 6, borderRadius: "50%", background: "#22d3ee", boxShadow: "0 0 6px #22d3ee" }} />}
+              </div>
+            ))}
+          </div>
+          <div style={{ marginTop: "auto", padding: "0 16px" }}>
+            <div style={{ padding: 14, background: "rgba(168,85,247,0.08)", border: "1px solid rgba(168,85,247,0.2)", borderRadius: 12 }}>
+              <div style={{ fontSize: 10, color: "#a855f7", fontFamily: "'Space Mono',monospace", marginBottom: 4 }}>AI ENGINE</div>
+              <div style={{ fontSize: 12, color: "#c4b5fd" }}>Minimax v2.0</div>
+              <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>α-β pruning enabled</div>
+            </div>
+          </div>
+        </aside>
+
+        {/* MAIN CONTENT */}
+        <main style={{ flex: 1, padding: "28px 24px", overflowY: "auto", animation: "fadeIn 0.4s ease" }}>
+
+          {/* TOP STATS ROW */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 14, marginBottom: 24 }}>
+            <StatCard icon="🔢" label="Nodes Searched" value={nodesCurrent > 0 ? nodesCurrent.toLocaleString() : "—"} sub={aiMoveCount > 0 ? `Total: ${totalNodes.toLocaleString()}` : "Awaiting AI move"} accent="#22d3ee" pulse={isThinking} />
+            <StatCard icon="📈" label="Heuristic Score" value={heuristicScore !== 0 ? (heuristicScore > 100000 ? "∞" : heuristicScore < -100000 ? "-∞" : heuristicScore) : "—"} sub={heuristicScore > 0 ? "AI advantage" : heuristicScore < 0 ? "Player advantage" : "Neutral"} accent="#818cf8" />
+            <StatCard icon="⏱️" label="AI Calc Time" value={aiTime > 0 ? `${aiTime}ms` : "—"} sub={aiMoveCount > 0 ? `${aiMoveCount} moves made` : "Game not started"} accent="#a855f7" />
+            <StatCard icon="🏆" label="AI Win Rate" value={`${aiWinRate}%`} sub={`${winRecord.ai}W · ${winRecord.player}L · ${winRecord.draw}D`} accent="#f59e0b" />
+          </div>
+
+          {/* BOARD + SIDE PANEL */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", gap: 20, marginBottom: 24 }}>
+
+            {/* GAME BOARD */}
+            <div style={{
+              background: "rgba(15,23,42,0.8)",
+              border: "1px solid rgba(14,165,233,0.2)",
+              borderRadius: 20,
+              padding: 24,
+              backdropFilter: "blur(16px)",
+              boxShadow: "0 0 40px rgba(14,165,233,0.08)",
+            }}>
+              {/* Board Header */}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
+                <div>
+                  <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 14, fontWeight: 700, color: "#e2e8f0", letterSpacing: 2 }}>GAME BOARD</div>
+                  <div style={{ fontSize: 11, color: "#64748b", fontFamily: "'Space Mono',monospace", marginTop: 2 }}>6 × 7 Grid · Connect Four</div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {!gameOver && started && (
+                    <div style={{
+                      display: "flex", alignItems: "center", gap: 8,
+                      padding: "8px 16px",
+                      background: turn === 0 ? "rgba(168,85,247,0.15)" : "rgba(34,211,238,0.15)",
+                      border: `1px solid ${turn === 0 ? "rgba(168,85,247,0.4)" : "rgba(34,211,238,0.4)"}`,
+                      borderRadius: 20,
+                      animation: "fadeIn 0.3s ease",
+                    }}>
+                      {isThinking ? (
+                        <div style={{ width: 12, height: 12, border: "2px solid #22d3ee", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.8s linear infinite" }} />
+                      ) : (
+                        <div style={{ width: 10, height: 10, borderRadius: "50%", background: turn === 0 ? "#a855f7" : "#22d3ee", boxShadow: `0 0 8px ${turn === 0 ? "#a855f7" : "#22d3ee"}` }} />
+                      )}
+                      <span style={{ fontSize: 12, fontFamily: "'Space Mono',monospace", color: turn === 0 ? "#c4b5fd" : "#67e8f9" }}>
+                        {isThinking ? "AI THINKING..." : turn === 0 ? "YOUR TURN" : "AI TURN"}
+                      </span>
+                    </div>
+                  )}
+                  {winner && (
+                    <div style={{
+                      padding: "8px 18px",
+                      background: winner === "AI" ? "rgba(34,211,238,0.15)" : winner === "Player" ? "rgba(168,85,247,0.15)" : "rgba(100,116,139,0.15)",
+                      border: `1px solid ${winner === "AI" ? "#22d3ee55" : winner === "Player" ? "#a855f755" : "#64748b55"}`,
+                      borderRadius: 20, fontSize: 12, fontFamily: "'Space Mono',monospace",
+                      color: winner === "AI" ? "#67e8f9" : winner === "Player" ? "#c4b5fd" : "#94a3b8",
+                    }}>
+                      {winner === "draw" ? "🤝 DRAW" : winner === "AI" ? "🤖 AI WINS!" : "🎉 YOU WIN!"}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Column indicators */}
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 6 }}>
+                {Array.from({ length: COLUMN_COUNT }, (_, c) => (
+                  <div key={c} style={{ width: 62, display: "flex", justifyContent: "center" }}>
+                    <div style={{
+                      width: 8, height: 8, borderRadius: "50%",
+                      background: hoverCol === c && turn === 0 && !gameOver && started ? "#a855f7" : "transparent",
+                      boxShadow: hoverCol === c && turn === 0 && !gameOver && started ? "0 0 8px #a855f7" : "none",
+                      transition: "all 0.2s",
+                    }} />
+                  </div>
+                ))}
+              </div>
+
+              {/* Grid */}
+              <div style={{
+                background: "rgba(2,6,23,0.95)",
+                border: "1px solid rgba(14,165,233,0.25)",
+                borderRadius: 14,
+                padding: 10,
+                boxShadow: "inset 0 2px 16px rgba(0,0,0,0.5)",
+              }}>
+                {Array.from({ length: ROW_COUNT }, (_, displayRow) => {
+                  const r = ROW_COUNT - 1 - displayRow;
+                  return (
+                    <div key={r} style={{ display: "flex" }}>
+                      {Array.from({ length: COLUMN_COUNT }, (_, c) => {
+                        const piece = board[r][c];
+                        const isWin = winningCells.includes(`${r}-${c}`);
+                        const isAnimating = dropAnim && dropAnim.col === c && dropAnim.row === r;
+                        const isHovered = hoverCol === c && turn === 0 && !gameOver && started && piece === EMPTY;
+                        return (
+                          <div
+                            key={c}
+                            className="cell-hover"
+                            onClick={() => handleColClick(c)}
+                            onMouseEnter={() => setHoverCol(c)}
+                            onMouseLeave={() => setHoverCol(null)}
+                            style={{
+                              width: 62, height: 62,
+                              display: "flex", alignItems: "center", justifyContent: "center",
+                              cursor: turn === 0 && !gameOver && started && isValidLocation(board, c) ? "pointer" : "default",
+                              transition: "transform 0.15s",
+                            }}
+                          >
+                            <div style={{
+                              width: 48, height: 48,
+                              borderRadius: "50%",
+                              background: piece === PLAYER_PIECE
+                                ? "radial-gradient(circle at 35% 35%, #d8b4fe, #7c3aed)"
+                                : piece === AI_PIECE
+                                  ? "radial-gradient(circle at 35% 35%, #67e8f9, #0284c7)"
+                                  : isHovered
+                                    ? "rgba(168,85,247,0.1)"
+                                    : "rgba(15,23,42,0.9)",
+                              border: piece !== EMPTY
+                                ? `2px solid ${piece === PLAYER_PIECE ? "#a855f7" : "#22d3ee"}`
+                                : `2px solid ${isHovered ? "rgba(168,85,247,0.4)" : "rgba(30,58,95,0.5)"}`,
+                              boxShadow: isWin
+                                ? `0 0 20px ${piece === PLAYER_PIECE ? "#a855f7" : "#22d3ee"}, 0 0 40px ${piece === PLAYER_PIECE ? "#a855f766" : "#22d3ee66"}`
+                                : piece !== EMPTY
+                                  ? `0 0 10px ${piece === PLAYER_PIECE ? "#a855f755" : "#22d3ee55"}, inset 0 2px 4px rgba(255,255,255,0.15)`
+                                  : "inset 0 2px 4px rgba(0,0,0,0.4)",
+                              transition: "all 0.25s",
+                              animation: isAnimating ? "dropIn 0.4s cubic-bezier(.22,.61,.36,1)" : isWin ? "glow 1s ease-in-out infinite" : "none",
+                              position: "relative",
+                            }}>
+                              {piece !== EMPTY && (
+                                <div style={{
+                                  position: "absolute", inset: 6, borderRadius: "50%",
+                                  background: "rgba(255,255,255,0.08)",
+                                  clipPath: "ellipse(60% 40% at 35% 30%)",
+                                }} />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Column numbers */}
+              <div style={{ display: "flex", justifyContent: "center", marginTop: 8 }}>
+                {Array.from({ length: COLUMN_COUNT }, (_, c) => (
+                  <div key={c} style={{ width: 62, textAlign: "center", fontSize: 11, color: "#334155", fontFamily: "'Space Mono',monospace" }}>{c}</div>
+                ))}
+              </div>
+
+              {/* Start / Restart Button */}
+              <div style={{ marginTop: 20, display: "flex", gap: 12 }}>
+                <button
+                  className="btn-glow"
+                  onClick={handleStart}
+                  style={{
+                    flex: 1,
+                    padding: "14px 0",
+                    background: "linear-gradient(135deg, #0ea5e9, #6366f1, #a855f7)",
+                    border: "none",
+                    borderRadius: 12,
+                    color: "#fff",
+                    fontFamily: "'Orbitron',sans-serif",
+                    fontWeight: 700,
+                    fontSize: 13,
+                    letterSpacing: 2,
+                    cursor: "pointer",
+                    transition: "all 0.25s",
+                    boxShadow: "0 0 20px rgba(14,165,233,0.3)",
+                    position: "relative",
+                    overflow: "hidden",
+                  }}
+                >
+                  {started ? "⟳  RESTART GAME" : "▶  START GAME"}
+                </button>
+              </div>
+
+              {/* Legend */}
+              <div style={{ display: "flex", justifyContent: "center", gap: 28, marginTop: 14 }}>
+                {[{ color: "radial-gradient(circle at 35% 35%, #d8b4fe, #7c3aed)", border: "#a855f7", label: "You (O)" }, { color: "radial-gradient(circle at 35% 35%, #67e8f9, #0284c7)", border: "#22d3ee", label: "AI (X)" }].map(item => (
+                  <div key={item.label} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div style={{ width: 14, height: 14, borderRadius: "50%", background: item.color, border: `1px solid ${item.border}`, boxShadow: `0 0 6px ${item.border}55` }} />
+                    <span style={{ fontSize: 11, color: "#64748b", fontFamily: "'Space Mono',monospace" }}>{item.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* SIDE PANEL: Depth + Move History */}
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              {/* Search Depth Visual */}
+              <div style={{
+                background: "rgba(15,23,42,0.8)",
+                border: "1px solid rgba(129,140,248,0.2)",
+                borderRadius: 16, padding: "18px 20px",
+                backdropFilter: "blur(16px)",
+                boxShadow: "0 0 24px rgba(129,140,248,0.06)",
+              }}>
+                <div style={{ fontSize: 11, fontFamily: "'Space Mono',monospace", color: "#64748b", letterSpacing: 2, marginBottom: 14, textTransform: "uppercase" }}>Search Depth</div>
+                {Array.from({ length: DEPTH }, (_, i) => {
+                  const d = i + 1;
+                  const active = d <= (isThinking ? DEPTH : aiMoveCount > 0 ? DEPTH : 0);
+                  return (
+                    <div key={d} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
+                      <span style={{ fontSize: 10, color: "#475569", fontFamily: "'Space Mono',monospace", width: 12 }}>D{d}</span>
+                      <div style={{ flex: 1, height: 6, borderRadius: 3, background: "rgba(30,58,95,0.5)", overflow: "hidden" }}>
+                        <div style={{
+                          height: "100%",
+                          width: active ? "100%" : "0%",
+                          background: `linear-gradient(90deg, #0ea5e9, #818cf8)`,
+                          borderRadius: 3,
+                          transition: "width 0.6s ease",
+                          boxShadow: active ? "0 0 6px #0ea5e955" : "none",
+                        }} />
+                      </div>
+                      {d === DEPTH && <span style={{ fontSize: 9, color: "#22d3ee", fontFamily: "'Space Mono',monospace" }}>MAX</span>}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* AI Status */}
+              <div style={{
+                background: "rgba(15,23,42,0.8)",
+                border: `1px solid ${isThinking ? "rgba(34,211,238,0.4)" : "rgba(14,165,233,0.15)"}`,
+                borderRadius: 16, padding: "18px 20px",
+                backdropFilter: "blur(16px)",
+                transition: "border-color 0.3s",
+                boxShadow: isThinking ? "0 0 24px rgba(34,211,238,0.12)" : "none",
+              }}>
+                <div style={{ fontSize: 11, fontFamily: "'Space Mono',monospace", color: "#64748b", letterSpacing: 2, marginBottom: 14 }}>AI STATUS</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
+                  <div style={{ position: "relative", width: 44, height: 44 }}>
+                    <div style={{ width: 44, height: 44, borderRadius: "50%", background: "linear-gradient(135deg, #0ea5e9, #818cf8)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>🤖</div>
+                    {isThinking && <div style={{ position: "absolute", inset: -3, borderRadius: "50%", border: "2px solid #22d3ee", animation: "pulse-ring 1s ease-out infinite" }} />}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: isThinking ? "#67e8f9" : "#94a3b8" }}>
+                      {isThinking ? "Processing..." : started ? "Standby" : "Idle"}
+                    </div>
+                    <div style={{ fontSize: 11, color: "#475569", fontFamily: "'Space Mono',monospace" }}>Minimax α-β</div>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  {[
+                    { label: "Algorithm", value: "Minimax" },
+                    { label: "Pruning", value: "Alpha-Beta" },
+                    { label: "Depth", value: `${DEPTH} levels` },
+                    { label: "Moves", value: aiMoveCount },
+                  ].map(item => (
+                    <div key={item.label} style={{ padding: "8px 10px", background: "rgba(2,6,23,0.5)", borderRadius: 8 }}>
+                      <div style={{ fontSize: 9, color: "#475569", fontFamily: "'Space Mono',monospace", marginBottom: 2 }}>{item.label}</div>
+                      <div style={{ fontSize: 12, color: "#e2e8f0", fontWeight: 600 }}>{item.value}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Move History */}
+              <div style={{
+                background: "rgba(15,23,42,0.8)",
+                border: "1px solid rgba(14,165,233,0.15)",
+                borderRadius: 16, padding: "18px 20px",
+                backdropFilter: "blur(16px)",
+                flex: 1, minHeight: 0,
+              }}>
+                <div style={{ fontSize: 11, fontFamily: "'Space Mono',monospace", color: "#64748b", letterSpacing: 2, marginBottom: 12 }}>MOVE HISTORY</div>
+                <div style={{ overflowY: "auto", maxHeight: 200 }}>
+                  {moveHistory.length === 0 ? (
+                    <div style={{ textAlign: "center", color: "#334155", fontSize: 12, padding: "20px 0", fontFamily: "'Space Mono',monospace" }}>No moves yet</div>
+                  ) : (
+                    [...moveHistory].reverse().map((m, i) => (
+                      <div key={m.move} style={{
+                        display: "flex", alignItems: "center", justifyContent: "space-between",
+                        padding: "7px 0", borderBottom: "1px solid rgba(30,58,95,0.3)",
+                        animation: "fadeIn 0.3s ease",
+                      }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div style={{ width: 20, height: 20, borderRadius: "50%", background: m.by === "AI" ? "radial-gradient(circle, #67e8f9, #0284c7)" : "radial-gradient(circle, #d8b4fe, #7c3aed)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 8, color: "#fff", fontWeight: 700 }}>{m.by === "AI" ? "X" : "O"}</div>
+                          <span style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Space Mono',monospace" }}>#{m.move} {m.by}</span>
+                        </div>
+                        <span style={{ fontSize: 10, color: "#475569", fontFamily: "'Space Mono',monospace" }}>{m.nodes !== "-" ? `${Number(m.nodes).toLocaleString()}n` : "-"}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* CHARTS ROW */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 300px", gap: 20, marginBottom: 20 }}>
+
+            {/* Alpha-Beta Pruning Comparison Chart */}
+            <div style={{
+              background: "rgba(15,23,42,0.8)",
+              border: "1px solid rgba(14,165,233,0.18)",
+              borderRadius: 16, padding: "22px 24px",
+              backdropFilter: "blur(16px)",
+              boxShadow: "0 0 24px rgba(14,165,233,0.05)",
+            }}>
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 12, fontWeight: 700, color: "#e2e8f0", letterSpacing: 1 }}>ALPHA-BETA PRUNING ANALYSIS</div>
+                <div style={{ fontSize: 11, color: "#64748b", marginTop: 4, fontFamily: "'Space Mono',monospace" }}>Nodes searched: with vs. without pruning</div>
+              </div>
+              <ResponsiveContainer width="100%" height={200}>
+                <AreaChart data={pruningData} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="withPruning" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#22d3ee" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="withoutPruning" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#a855f7" stopOpacity={0.3} />
+                      <stop offset="95%" stopColor="#a855f7" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(30,58,95,0.4)" />
+                  <XAxis dataKey="depth" tick={{ fill: "#64748b", fontSize: 10, fontFamily: "'Space Mono',monospace" }} label={{ value: "Depth", position: "insideBottom", fill: "#64748b", fontSize: 10 }} />
+                  <YAxis tick={{ fill: "#64748b", fontSize: 9, fontFamily: "'Space Mono',monospace" }} />
+                  <Tooltip contentStyle={{ background: "#0f172a", border: "1px solid rgba(14,165,233,0.3)", borderRadius: 8, fontSize: 11, fontFamily: "'Space Mono',monospace" }} labelStyle={{ color: "#94a3b8" }} />
+                  <Legend wrapperStyle={{ fontSize: 11, fontFamily: "'Space Mono',monospace" }} />
+                  <Area type="monotone" dataKey="withPruning" name="With α-β" stroke="#22d3ee" fill="url(#withPruning)" strokeWidth={2} dot={{ fill: "#22d3ee", r: 4 }} />
+                  <Area type="monotone" dataKey="withoutPruning" name="Without pruning" stroke="#a855f7" fill="url(#withoutPruning)" strokeWidth={2} dot={{ fill: "#a855f7", r: 4 }} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+
+            {/* Nodes per AI move chart */}
+            <div style={{
+              background: "rgba(15,23,42,0.8)",
+              border: "1px solid rgba(129,140,248,0.18)",
+              borderRadius: 16, padding: "22px 24px",
+              backdropFilter: "blur(16px)",
+            }}>
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 12, fontWeight: 700, color: "#e2e8f0", letterSpacing: 1 }}>NODES PER AI MOVE</div>
+                <div style={{ fontSize: 11, color: "#64748b", marginTop: 4, fontFamily: "'Space Mono',monospace" }}>Search efficiency over game progression</div>
+              </div>
+              <ResponsiveContainer width="100%" height={200}>
+                <LineChart data={moveHistory.filter(m => m.by === "AI").map((m, i) => ({ move: `M${i+1}`, nodes: m.nodes, score: m.score }))} margin={{ top: 5, right: 10, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(30,58,95,0.4)" />
+                  <XAxis dataKey="move" tick={{ fill: "#64748b", fontSize: 10, fontFamily: "'Space Mono',monospace" }} />
+                  <YAxis tick={{ fill: "#64748b", fontSize: 9 }} />
+                  <Tooltip contentStyle={{ background: "#0f172a", border: "1px solid rgba(129,140,248,0.3)", borderRadius: 8, fontSize: 11, fontFamily: "'Space Mono',monospace" }} />
+                  <Line type="monotone" dataKey="nodes" name="Nodes" stroke="#818cf8" strokeWidth={2} dot={{ fill: "#818cf8", r: 4 }} activeDot={{ r: 6, boxShadow: "0 0 8px #818cf8" }} />
+                </LineChart>
+              </ResponsiveContainer>
+              {moveHistory.filter(m => m.by === "AI").length === 0 && (
+                <div style={{ textAlign: "center", color: "#334155", fontSize: 12, marginTop: -140, fontFamily: "'Space Mono',monospace" }}>Data appears after AI moves</div>
+              )}
+            </div>
+
+            {/* Win Rate Donut */}
+            <div style={{
+              background: "rgba(15,23,42,0.8)",
+              border: "1px solid rgba(34,211,238,0.15)",
+              borderRadius: 16, padding: "22px 20px",
+              backdropFilter: "blur(16px)",
+              display: "flex", flexDirection: "column",
+            }}>
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 12, fontWeight: 700, color: "#e2e8f0", letterSpacing: 1 }}>WIN RATE</div>
+                <div style={{ fontSize: 11, color: "#64748b", marginTop: 4, fontFamily: "'Space Mono',monospace" }}>Session statistics</div>
+              </div>
+              <div style={{ flex: 1, position: "relative" }}>
+                <ResponsiveContainer width="100%" height={140}>
+                  <RadialBarChart innerRadius="50%" outerRadius="90%" data={radialData.filter(d => d.value > 0).length > 0 ? radialData.map(d => ({ ...d, value: d.value || 0.01 })) : [{ name: "No games", value: 1, fill: "#1e3a5f" }]} startAngle={90} endAngle={-270}>
+                    <RadialBar background={{ fill: "rgba(30,58,95,0.3)" }} dataKey="value" />
+                    <Tooltip contentStyle={{ background: "#0f172a", border: "1px solid rgba(14,165,233,0.3)", borderRadius: 8, fontSize: 11 }} />
+                  </RadialBarChart>
+                </ResponsiveContainer>
+                <div style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%, -50%)", textAlign: "center" }}>
+                  <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "'Orbitron',sans-serif", color: "#22d3ee" }}>{aiWinRate}%</div>
+                  <div style={{ fontSize: 9, color: "#64748b", fontFamily: "'Space Mono',monospace" }}>AI WIN</div>
+                </div>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 10 }}>
+                {[
+                  { label: "AI Wins", value: winRecord.ai, color: "#22d3ee" },
+                  { label: "Player Wins", value: winRecord.player, color: "#a855f7" },
+                  { label: "Draws", value: winRecord.draw, color: "#64748b" },
+                ].map(item => (
+                  <div key={item.label} style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <div style={{ width: 8, height: 8, borderRadius: "50%", background: item.color }} />
+                      <span style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Space Mono',monospace" }}>{item.label}</span>
+                    </div>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: item.color, fontFamily: "'Space Mono',monospace" }}>{item.value}</span>
+                  </div>
+                ))}
+                <div style={{ borderTop: "1px solid rgba(30,58,95,0.4)", paddingTop: 6, display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: 11, color: "#64748b", fontFamily: "'Space Mono',monospace" }}>Total games</span>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: "#e2e8f0", fontFamily: "'Space Mono',monospace" }}>{totalGames}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* FOOTER INFO */}
+          <div style={{
+            background: "rgba(15,23,42,0.6)",
+            border: "1px solid rgba(14,165,233,0.1)",
+            borderRadius: 12, padding: "14px 20px",
+            backdropFilter: "blur(16px)",
+            display: "flex", alignItems: "center", justifyContent: "space-between",
+          }}>
+            <div style={{ display: "flex", gap: 32 }}>
+              {[
+                { label: "Algorithm", value: "Minimax + Alpha-Beta Pruning" },
+                { label: "Board Size", value: "6 × 7" },
+                { label: "Max Depth", value: DEPTH.toString() },
+              ].map(item => (
+                <div key={item.label}>
+                  <span style={{ fontSize: 10, color: "#475569", fontFamily: "'Space Mono',monospace", letterSpacing: 1 }}>{item.label}: </span>
+                  <span style={{ fontSize: 11, color: "#94a3b8", fontFamily: "'Space Mono',monospace" }}>{item.value}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ fontSize: 10, color: "#334155", fontFamily: "'Space Mono',monospace" }}>
+              Connect Four AI · Artificial Intelligence Project
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
+
+
+ReactDOM.createRoot(document.getElementById('root')).render(<ConnectFourDashboard />);
+</script>
+</body>
+</html>
